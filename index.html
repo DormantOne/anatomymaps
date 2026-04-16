@@ -1,0 +1,773 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Brain Atlas — point-cloud / hull / slice</title>
+<style>
+  :root {
+    --bg: #0a0a0f;
+    --panel: rgba(18,20,28,0.92);
+    --border: #2a2e3e;
+    --accent: #88ccee;
+    --text: #dde;
+    --muted: #888;
+  }
+  html, body { margin:0; padding:0; height:100%; background:var(--bg); color:var(--text);
+               font-family: -apple-system, "SF Pro Text", system-ui, sans-serif; overflow:hidden; }
+  #scene { position:fixed; inset:0; }
+  .panel { position:fixed; background:var(--panel); backdrop-filter:blur(10px);
+           border:1px solid var(--border); border-radius:10px; z-index:10; }
+  #controls { top:12px; left:12px; width:300px; max-height:calc(100vh - 24px);
+              overflow-y:auto; padding:12px; font-size:12px; }
+  #controls h2 { margin:0 0 10px; font-size:12px; font-weight:600; letter-spacing:1.2px;
+                 text-transform:uppercase; color:var(--accent); border-bottom:1px solid var(--border);
+                 padding-bottom:6px; }
+  #controls h3 { margin:12px 0 4px; font-size:10px; font-weight:600; letter-spacing:1px;
+                 text-transform:uppercase; color:var(--muted); }
+  .row { display:flex; align-items:center; gap:8px; margin:3px 0; }
+  .row label.lbl { flex:0 0 68px; font-size:10px; color:var(--muted); text-transform:uppercase;
+                    letter-spacing:0.5px; }
+  .row input[type=range] { flex:1; accent-color:var(--accent); height:14px; }
+  .row span.val { flex:0 0 30px; text-align:right; font-size:11px; font-variant-numeric:tabular-nums;
+                  color:var(--text); }
+  .struct-list label { display:flex; align-items:center; gap:7px; padding:3px 2px; cursor:pointer;
+                       border-radius:4px; }
+  .struct-list label:hover { background:rgba(255,255,255,0.04); }
+  .struct-list input { margin:0; accent-color:var(--accent); }
+  .swatch { width:10px; height:10px; border-radius:50%; flex:0 0 10px; box-shadow:0 0 4px currentColor; }
+  .struct-list .name { flex:1; font-size:11.5px; }
+  .btn-row { display:flex; gap:4px; margin-top:4px; }
+  .btn-row button { flex:1; background:#1a1e2c; border:1px solid var(--border); color:var(--text);
+                    padding:5px 6px; border-radius:5px; cursor:pointer; font-size:11px;
+                    font-family:inherit; letter-spacing:0.3px; }
+  .btn-row button:hover { background:#252a3d; }
+  .btn-row button.active { background:#1f3a5a; border-color:var(--accent); color:#fff; }
+
+  #info { bottom:12px; left:12px; right:12px; max-width:640px; padding:10px 14px;
+          font-size:12px; pointer-events:none; }
+  #info .name { font-size:14px; font-weight:600; color:var(--accent); margin-bottom:3px; }
+  #info .desc { color:#aab; line-height:1.45; }
+  #info .coord { color:var(--muted); font-size:10px; margin-top:4px; font-variant-numeric:tabular-nums; }
+
+  #hud { top:12px; right:12px; font-size:10px; color:var(--muted); padding:8px 12px;
+         text-align:right; }
+  #hud b { color:var(--text); font-weight:500; }
+  #loading { position:fixed; inset:0; display:flex; align-items:center; justify-content:center;
+             background:var(--bg); z-index:100; color:var(--muted); font-size:13px; }
+  #loading.hidden { display:none; }
+  .dot-anim { display:inline-block; width:4px; height:4px; border-radius:50%; background:var(--accent);
+              margin:0 2px; animation:pulse 1.2s infinite; }
+  .dot-anim:nth-child(2) { animation-delay:0.2s; }
+  .dot-anim:nth-child(3) { animation-delay:0.4s; }
+  @keyframes pulse { 0%,100% { opacity:0.3; } 50% { opacity:1; } }
+</style>
+</head>
+<body>
+<div id="loading">
+  <div>loading atlas <span class="dot-anim"></span><span class="dot-anim"></span><span class="dot-anim"></span></div>
+</div>
+
+<div id="scene"></div>
+
+<div id="controls" class="panel">
+  <h2>Brain Atlas · v1</h2>
+
+  <h3>Display mode</h3>
+  <div class="btn-row">
+    <button data-mode="hull" class="active">Hulls</button>
+    <button data-mode="dots">Dots</button>
+    <button data-mode="both">Both</button>
+  </div>
+
+  <h3>Slice planes</h3>
+  <div class="row">
+    <label class="lbl">Sagittal X</label>
+    <input type="range" id="slice-x" min="-80" max="80" value="80" step="1">
+    <span class="val" id="slice-x-val">80</span>
+  </div>
+  <div class="row">
+    <label class="lbl">Coronal Y</label>
+    <input type="range" id="slice-y" min="-80" max="80" value="80" step="1">
+    <span class="val" id="slice-y-val">80</span>
+  </div>
+  <div class="row">
+    <label class="lbl">Axial Z</label>
+    <input type="range" id="slice-z" min="-100" max="100" value="100" step="1">
+    <span class="val" id="slice-z-val">100</span>
+  </div>
+  <div class="btn-row">
+    <button id="reset-slice">Reset slices</button>
+    <button id="preset-sag">Midsagittal</button>
+    <button id="preset-cor">Mid-coronal</button>
+  </div>
+
+  <h3>Opacity · hulls</h3>
+  <div class="row">
+    <label class="lbl">α</label>
+    <input type="range" id="opacity" min="5" max="100" value="42" step="1">
+    <span class="val" id="opacity-val">42</span>
+  </div>
+
+  <h3>Structures</h3>
+  <div class="btn-row">
+    <button id="all-on">All on</button>
+    <button id="all-off">All off</button>
+    <button id="limbic">Limbic</button>
+    <button id="bg">Basal gang.</button>
+  </div>
+  <div class="struct-list" id="struct-list"></div>
+</div>
+
+<div id="hud" class="panel">
+  <b>drag</b> rotate · <b>scroll</b> zoom · <b>right-drag</b> pan<br>
+  <span style="color:var(--muted)">hover a structure for info</span>
+</div>
+
+<div id="info" class="panel">
+  <div class="name">Hover a structure</div>
+  <div class="desc">Dots outline each region; hulls connect them into sliceable meshes. Bring the slice sliders inward to cut the brain open.</div>
+  <div class="coord"></div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://unpkg.com/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script src="https://unpkg.com/three@0.128.0/examples/js/math/ConvexHull.js"></script>
+<script src="https://unpkg.com/three@0.128.0/examples/js/geometries/ConvexGeometry.js"></script>
+
+<script>
+/* ============================================================
+   BRAIN ATLAS · schematic point-cloud + convex-hull 3D viewer
+   Coordinate convention: +X right, +Y superior, +Z anterior.
+   Units: millimeter-ish (schematic, not MRI-accurate).
+   ============================================================ */
+
+const container = document.getElementById('scene');
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0a0a0f);
+
+// Subtle radial fog for depth
+scene.fog = new THREE.Fog(0x0a0a0f, 260, 520);
+
+const camera = new THREE.PerspectiveCamera(42, innerWidth/innerHeight, 1, 1200);
+camera.position.set(200, 90, 220);
+camera.lookAt(0, 0, 0);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.localClippingEnabled = true;
+container.appendChild(renderer.domElement);
+
+const controls = new THREE.OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.08;
+controls.minDistance = 80;
+controls.maxDistance = 500;
+
+// Lighting
+scene.add(new THREE.AmbientLight(0xffffff, 0.55));
+const keyLight = new THREE.DirectionalLight(0xffffff, 0.7);
+keyLight.position.set(120, 180, 100);
+scene.add(keyLight);
+const rimLight = new THREE.DirectionalLight(0x88aaff, 0.35);
+rimLight.position.set(-120, -40, -100);
+scene.add(rimLight);
+const fillLight = new THREE.DirectionalLight(0xffcc88, 0.2);
+fillLight.position.set(100, -80, -60);
+scene.add(fillLight);
+
+// --------------------------------------------------------
+// CLIPPING PLANES (inward normals, slider = max coord kept)
+// --------------------------------------------------------
+const planeX = new THREE.Plane(new THREE.Vector3(-1, 0, 0), 80);
+const planeY = new THREE.Plane(new THREE.Vector3(0, -1, 0), 80);
+const planeZ = new THREE.Plane(new THREE.Vector3(0, 0, -1), 100);
+const clipPlanes = [planeX, planeY, planeZ];
+
+// --------------------------------------------------------
+// GEOMETRY HELPERS
+// --------------------------------------------------------
+function ellipsoidPoints(cx, cy, cz, a, b, c, n = 24, jitter = 0.08) {
+  const pts = [];
+  for (let i = 0; i < n; i++) {
+    const phi = Math.acos(1 - 2*(i + 0.5)/n);
+    const theta = Math.PI * (1 + Math.sqrt(5)) * i;
+    const x = Math.sin(phi)*Math.cos(theta);
+    const y = Math.sin(phi)*Math.sin(theta);
+    const z = Math.cos(phi);
+    const j = 1 + (Math.random()*2 - 1) * jitter;
+    pts.push(new THREE.Vector3(cx + x*a*j, cy + y*b*j, cz + z*c*j));
+  }
+  return pts;
+}
+
+// For C-shaped structures: sample along a parametric path,
+// split into segments; each segment becomes its own small hull.
+// This preserves curvature that a single convex hull would flatten.
+function arcSegments(pathFn, tRange, radii, nSegs = 8, ptsPerRing = 6) {
+  const segments = [];
+  for (let s = 0; s < nSegs; s++) {
+    const t0 = tRange[0] + (tRange[1]-tRange[0]) * (s/nSegs);
+    const t1 = tRange[0] + (tRange[1]-tRange[0]) * ((s+1)/nSegs);
+    const segPts = [];
+    // Sample 3 cross-sections along this segment
+    for (let i = 0; i < 3; i++) {
+      const t = t0 + (t1 - t0) * (i/2);
+      const c = pathFn(t);
+      const tNext = pathFn(Math.min(tRange[1], t + 0.005));
+      const tan = new THREE.Vector3().subVectors(tNext, c);
+      if (tan.length() < 1e-6) tan.set(0,0,1);
+      tan.normalize();
+      const up = Math.abs(tan.y) > 0.9 ? new THREE.Vector3(1,0,0) : new THREE.Vector3(0,1,0);
+      const n1 = new THREE.Vector3().crossVectors(tan, up).normalize();
+      const n2 = new THREE.Vector3().crossVectors(tan, n1).normalize();
+      const r = (typeof radii === 'function') ? radii(t) : radii;
+      for (let k = 0; k < ptsPerRing; k++) {
+        const a = (k/ptsPerRing) * Math.PI*2 + (i * 0.2);
+        segPts.push(new THREE.Vector3(
+          c.x + n1.x*Math.cos(a)*r + n2.x*Math.sin(a)*r,
+          c.y + n1.y*Math.cos(a)*r + n2.y*Math.sin(a)*r,
+          c.z + n1.z*Math.cos(a)*r + n2.z*Math.sin(a)*r
+        ));
+      }
+    }
+    segments.push(segPts);
+  }
+  return segments;
+}
+
+// --------------------------------------------------------
+// STRUCTURE DEFINITIONS
+// --------------------------------------------------------
+// category: 'cortex' | 'limbic' | 'bg' | 'thal' | 'wm' | 'vent' | 'stem' | 'cbl' | 'other'
+
+const structures = [
+  {
+    id: 'cortex', name: 'Cerebral cortex (envelope)',
+    desc: 'Outer gray matter shell, shown here as a smoothed envelope rather than gyral detail. A true cortical surface would need a mesh like the FreeSurfer fsaverage.',
+    color: 0xd9a078, category: 'cortex', baseOpacity: 0.13,
+    points: ellipsoidPoints(0, 8, 0, 68, 52, 82, 70, 0.04),
+  },
+
+  {
+    id: 'corpus_callosum', name: 'Corpus callosum',
+    desc: 'The great commissure. Dense white-matter bridge: rostrum → genu → body → splenium. In sagittal section, a characteristic C.',
+    color: 0xffd566, category: 'wm', baseOpacity: 0.55,
+    segments: arcSegments(
+      t => {
+        const θ = Math.PI*(1-t) + 0.08;
+        return new THREE.Vector3(0, 22 + Math.sin(θ)*18, -Math.cos(θ)*36);
+      }, [0, 1], t => 3.5 + Math.sin(Math.PI*t)*1.5, 10, 8
+    ),
+    widenX: 6, // callosum fibers span the midline laterally
+  },
+
+  {
+    id: 'cingulate', name: 'Cingulate gyrus',
+    desc: 'Limbic cortex arching above the corpus callosum. Anterior cingulate → affect, conflict monitoring, pain. Posterior cingulate → DMN hub.',
+    color: 0xff80c0, category: 'limbic', baseOpacity: 0.32,
+    segments: (() => {
+      const segs = [];
+      for (const side of [-1, 1]) {
+        const s = arcSegments(
+          t => {
+            const θ = Math.PI*(1-t) + 0.05;
+            return new THREE.Vector3(side*10, 26 + Math.sin(θ)*22, -Math.cos(θ)*42);
+          }, [0, 1], 5, 8, 8
+        );
+        segs.push(...s);
+      }
+      return segs;
+    })(),
+  },
+
+  {
+    id: 'thalamus_l', name: 'Thalamus (L)',
+    desc: 'Diencephalic relay. Nearly every ascending sensory pathway synapses here; pulvinar, LGN, MGN, VPL, VPM, VA/VL, MD, anterior nuclei.',
+    color: 0x88ccff, category: 'thal', baseOpacity: 0.5,
+    points: ellipsoidPoints(-11, 4, -6, 10, 8, 14, 22, 0.1)
+  },
+  {
+    id: 'thalamus_r', name: 'Thalamus (R)',
+    desc: 'Diencephalic relay. Nearly every ascending sensory pathway synapses here; pulvinar, LGN, MGN, VPL, VPM, VA/VL, MD, anterior nuclei.',
+    color: 0x88ccff, category: 'thal', baseOpacity: 0.5,
+    points: ellipsoidPoints(11, 4, -6, 10, 8, 14, 22, 0.1)
+  },
+
+  {
+    id: 'hippocampus_l', name: 'Hippocampus (L)',
+    desc: 'Medial temporal archicortex — seahorse shape. CA1–CA4 + dentate gyrus. Declarative & spatial memory; HPA modulation.',
+    color: 0x66dd99, category: 'limbic', baseOpacity: 0.5,
+    segments: arcSegments(
+      t => new THREE.Vector3(
+        -24 - Math.sin(Math.PI*t)*2,
+        -14 + Math.cos(Math.PI*0.2 + t*Math.PI*0.6)*3,
+        18 - t*36
+      ), [0, 1], 4.2, 7, 7
+    ),
+  },
+  {
+    id: 'hippocampus_r', name: 'Hippocampus (R)',
+    desc: 'Medial temporal archicortex — seahorse shape. CA1–CA4 + dentate gyrus. Declarative & spatial memory; HPA modulation.',
+    color: 0x66dd99, category: 'limbic', baseOpacity: 0.5,
+    segments: arcSegments(
+      t => new THREE.Vector3(
+        24 + Math.sin(Math.PI*t)*2,
+        -14 + Math.cos(Math.PI*0.2 + t*Math.PI*0.6)*3,
+        18 - t*36
+      ), [0, 1], 4.2, 7, 7
+    ),
+  },
+
+  {
+    id: 'amygdala_l', name: 'Amygdala (L)',
+    desc: 'Anterior medial temporal lobe, rostral to hippocampus. Salience + emotional valence, especially fear conditioning via central nucleus.',
+    color: 0xee5588, category: 'limbic', baseOpacity: 0.55,
+    points: ellipsoidPoints(-22, -10, 20, 6, 5, 6, 18, 0.1)
+  },
+  {
+    id: 'amygdala_r', name: 'Amygdala (R)',
+    desc: 'Anterior medial temporal lobe, rostral to hippocampus. Salience + emotional valence, especially fear conditioning via central nucleus.',
+    color: 0xee5588, category: 'limbic', baseOpacity: 0.55,
+    points: ellipsoidPoints(22, -10, 20, 6, 5, 6, 18, 0.1)
+  },
+
+  {
+    id: 'caudate_l', name: 'Caudate nucleus (L)',
+    desc: 'Dorsal striatum. C-shape follows lateral ventricle: head (anterior) → body → tail (looping into temporal lobe).',
+    color: 0xb888ff, category: 'bg', baseOpacity: 0.5,
+    segments: arcSegments(
+      t => {
+        const θ = Math.PI*(1-t) + 0.08;
+        return new THREE.Vector3(-12, 10 + Math.sin(θ)*22, -Math.cos(θ)*28);
+      }, [0, 1], t => 5 - t*2.5, 8, 6
+    ),
+  },
+  {
+    id: 'caudate_r', name: 'Caudate nucleus (R)',
+    desc: 'Dorsal striatum. C-shape follows lateral ventricle: head (anterior) → body → tail (looping into temporal lobe).',
+    color: 0xb888ff, category: 'bg', baseOpacity: 0.5,
+    segments: arcSegments(
+      t => {
+        const θ = Math.PI*(1-t) + 0.08;
+        return new THREE.Vector3(12, 10 + Math.sin(θ)*22, -Math.cos(θ)*28);
+      }, [0, 1], t => 5 - t*2.5, 8, 6
+    ),
+  },
+
+  {
+    id: 'putamen_l', name: 'Putamen (L)',
+    desc: 'Lateral basal ganglia. With caudate → dorsal striatum (major input); with globus pallidus → lentiform nucleus.',
+    color: 0xa066dd, category: 'bg', baseOpacity: 0.55,
+    points: ellipsoidPoints(-26, 3, 5, 5, 11, 13, 22, 0.08)
+  },
+  {
+    id: 'putamen_r', name: 'Putamen (R)',
+    desc: 'Lateral basal ganglia. With caudate → dorsal striatum (major input); with globus pallidus → lentiform nucleus.',
+    color: 0xa066dd, category: 'bg', baseOpacity: 0.55,
+    points: ellipsoidPoints(26, 3, 5, 5, 11, 13, 22, 0.08)
+  },
+
+  {
+    id: 'globus_l', name: 'Globus pallidus (L)',
+    desc: 'Medial to putamen. GPe (indirect) and GPi (direct pathway output). GPi inhibits thalamus via ansa & fasciculus lenticularis.',
+    color: 0x7744bb, category: 'bg', baseOpacity: 0.55,
+    points: ellipsoidPoints(-18, 3, 3, 4, 9, 11, 18, 0.08)
+  },
+  {
+    id: 'globus_r', name: 'Globus pallidus (R)',
+    desc: 'Medial to putamen. GPe (indirect) and GPi (direct pathway output). GPi inhibits thalamus via ansa & fasciculus lenticularis.',
+    color: 0x7744bb, category: 'bg', baseOpacity: 0.55,
+    points: ellipsoidPoints(18, 3, 3, 4, 9, 11, 18, 0.08)
+  },
+
+  {
+    id: 'fornix', name: 'Fornix',
+    desc: 'Principal efferent tract from hippocampal formation → mammillary bodies (Papez circuit). Arches under the corpus callosum.',
+    color: 0xffaa44, category: 'wm', baseOpacity: 0.55,
+    segments: arcSegments(
+      t => {
+        const θ = Math.PI*(1-t) + 0.12;
+        return new THREE.Vector3(0, 12 + Math.sin(θ)*20, -Math.cos(θ)*24);
+      }, [0, 1], 2.2, 8, 6
+    ),
+    widenX: 3,
+  },
+
+  {
+    id: 'brainstem', name: 'Brainstem (midbrain · pons · medulla)',
+    desc: 'Cranial nerve nuclei III–XII; ascending sensory & descending motor tracts; reticular formation; cardiorespiratory regulation.',
+    color: 0xaabb99, category: 'stem', baseOpacity: 0.5,
+    segments: (() => {
+      const segs = [];
+      for (let yBase = -52; yBase <= -12; yBase += 8) {
+        const localSeg = [];
+        for (let dy = 0; dy <= 8; dy += 2) {
+          const y = yBase + dy;
+          // Pons bulge at y ~ -25; midbrain narrower at y ~ -10
+          let r = 7;
+          if (y > -32 && y < -20) r = 11;
+          else if (y > -18) r = 8;
+          else if (y < -40) r = 7.5;
+          for (let k = 0; k < 8; k++) {
+            const a = k/8 * Math.PI*2;
+            localSeg.push(new THREE.Vector3(Math.cos(a)*r, y, -18 + Math.sin(a)*r));
+          }
+        }
+        segs.push(localSeg);
+      }
+      return segs;
+    })(),
+  },
+
+  {
+    id: 'cerebellum_l', name: 'Cerebellum (L hemisphere)',
+    desc: 'Posterior fossa. Motor coordination & timing, error-based learning; increasingly recognized in cognition, language, affect.',
+    color: 0x7799bb, category: 'cbl', baseOpacity: 0.35,
+    points: ellipsoidPoints(-28, -32, -52, 24, 20, 22, 30, 0.08)
+  },
+  {
+    id: 'cerebellum_r', name: 'Cerebellum (R hemisphere)',
+    desc: 'Posterior fossa. Motor coordination & timing, error-based learning; increasingly recognized in cognition, language, affect.',
+    color: 0x7799bb, category: 'cbl', baseOpacity: 0.35,
+    points: ellipsoidPoints(28, -32, -52, 24, 20, 22, 30, 0.08)
+  },
+  {
+    id: 'vermis', name: 'Cerebellar vermis',
+    desc: 'Midline cerebellum — axial / postural control. Vestibulocerebellum (flocculonodular) inferiorly, spinocerebellum medially.',
+    color: 0x6688aa, category: 'cbl', baseOpacity: 0.45,
+    points: ellipsoidPoints(0, -30, -55, 5, 18, 20, 22, 0.08)
+  },
+
+  {
+    id: 'lv_l', name: 'Lateral ventricle (L)',
+    desc: 'CSF cavity. Frontal horn → body → atrium → temporal & occipital horns. Mirrors the caudate C.',
+    color: 0x44ccdd, category: 'vent', baseOpacity: 0.35,
+    segments: arcSegments(
+      t => {
+        const θ = Math.PI*(1-t) + 0.05;
+        return new THREE.Vector3(-15, 14 + Math.sin(θ)*26, -Math.cos(θ)*36);
+      }, [0, 1], t => 4 - t*1, 8, 6
+    ),
+  },
+  {
+    id: 'lv_r', name: 'Lateral ventricle (R)',
+    desc: 'CSF cavity. Frontal horn → body → atrium → temporal & occipital horns. Mirrors the caudate C.',
+    color: 0x44ccdd, category: 'vent', baseOpacity: 0.35,
+    segments: arcSegments(
+      t => {
+        const θ = Math.PI*(1-t) + 0.05;
+        return new THREE.Vector3(15, 14 + Math.sin(θ)*26, -Math.cos(θ)*36);
+      }, [0, 1], t => 4 - t*1, 8, 6
+    ),
+  },
+  {
+    id: 'third_vent', name: 'Third ventricle',
+    desc: 'Midline slit between thalami. Connects via interventricular foramina (Monro) to lateral ventricles; cerebral aqueduct inferiorly.',
+    color: 0x33bbcc, category: 'vent', baseOpacity: 0.5,
+    points: ellipsoidPoints(0, 2, -5, 1.5, 10, 14, 16, 0.06)
+  },
+  {
+    id: 'fourth_vent', name: 'Fourth ventricle',
+    desc: 'Diamond-shaped CSF space between brainstem and cerebellum. Opens into subarachnoid space via foramina of Luschka & Magendie.',
+    color: 0x22aabb, category: 'vent', baseOpacity: 0.5,
+    points: ellipsoidPoints(0, -25, -26, 5, 4, 6, 14, 0.08)
+  },
+
+  {
+    id: 'insula_l', name: 'Insula (L)',
+    desc: 'Buried in the lateral sulcus under frontoparietal & temporal opercula. Interoception, autonomic integration, salience network hub.',
+    color: 0xee9955, category: 'cortex', baseOpacity: 0.4,
+    points: ellipsoidPoints(-38, 5, 6, 5, 12, 14, 22, 0.08)
+  },
+  {
+    id: 'insula_r', name: 'Insula (R)',
+    desc: 'Buried in the lateral sulcus under frontoparietal & temporal opercula. Interoception, autonomic integration, salience network hub.',
+    color: 0xee9955, category: 'cortex', baseOpacity: 0.4,
+    points: ellipsoidPoints(38, 5, 6, 5, 12, 14, 22, 0.08)
+  },
+];
+
+// --------------------------------------------------------
+// BUILD MESHES
+// --------------------------------------------------------
+const structGroups = {};
+const pickables = [];
+
+function buildOne(s) {
+  const group = new THREE.Group();
+  group.userData = { structId: s.id, struct: s, hulls: [], pointsObjs: [] };
+
+  // Collect all point groups (either s.points wrapped in array, or s.segments)
+  let pointGroups;
+  if (s.segments) {
+    pointGroups = s.segments;
+  } else if (s.points) {
+    pointGroups = [s.points];
+  } else {
+    pointGroups = [];
+  }
+
+  // Optionally widen groups along X (for midline WM structures like CC, fornix)
+  if (s.widenX) {
+    pointGroups = pointGroups.map(pg => {
+      const widened = [...pg];
+      for (const p of pg) {
+        widened.push(new THREE.Vector3(p.x + s.widenX, p.y, p.z));
+        widened.push(new THREE.Vector3(p.x - s.widenX, p.y, p.z));
+      }
+      return widened;
+    });
+  }
+
+  // Flatten all points for centroid and point cloud
+  const allPts = [];
+  pointGroups.forEach(pg => pg.forEach(p => allPts.push(p)));
+
+  // Centroid
+  const centroid = new THREE.Vector3();
+  allPts.forEach(p => centroid.add(p));
+  centroid.multiplyScalar(1 / Math.max(1, allPts.length));
+  s.centroid = centroid;
+
+  // Hulls — one per point group
+  for (const pg of pointGroups) {
+    if (pg.length < 4) continue;
+    try {
+      const hullGeom = new THREE.ConvexGeometry(pg);
+      const hullMat = new THREE.MeshPhongMaterial({
+        color: s.color,
+        transparent: true,
+        opacity: (s.baseOpacity ?? 0.42),
+        shininess: 30,
+        specular: 0x222222,
+        side: THREE.DoubleSide,
+        clippingPlanes: clipPlanes,
+        clipIntersection: false,
+      });
+      const mesh = new THREE.Mesh(hullGeom, hullMat);
+      mesh.userData = { structId: s.id, pickable: true };
+      group.add(mesh);
+      group.userData.hulls.push(mesh);
+      pickables.push(mesh);
+
+      // Edge wireframe
+      const edgeGeom = new THREE.EdgesGeometry(hullGeom, 22);
+      const edgeMat = new THREE.LineBasicMaterial({
+        color: s.color, transparent: true, opacity: 0.35,
+        clippingPlanes: clipPlanes,
+      });
+      const edges = new THREE.LineSegments(edgeGeom, edgeMat);
+      group.add(edges);
+      group.userData.hulls.push(edges); // include in hull visibility toggling
+    } catch (e) {
+      console.warn('Hull failed for', s.id, e.message);
+    }
+  }
+
+  // Point cloud
+  const ptsGeom = new THREE.BufferGeometry().setFromPoints(allPts);
+  const ptsMat = new THREE.PointsMaterial({
+    color: s.color, size: 1.8, sizeAttenuation: true,
+    transparent: true, opacity: 0.9,
+    clippingPlanes: clipPlanes,
+  });
+  const pointsObj = new THREE.Points(ptsGeom, ptsMat);
+  group.add(pointsObj);
+  group.userData.pointsObjs.push(pointsObj);
+
+  // Centroid sphere — the "central point" for the structure
+  const centerMat = new THREE.MeshBasicMaterial({ color: s.color });
+  const centerMesh = new THREE.Mesh(new THREE.SphereGeometry(1.6, 14, 14), centerMat);
+  centerMesh.position.copy(centroid);
+  centerMesh.userData.isCentroid = true;
+  // Centroids are not clipped — always visible for quick anatomical reference
+  group.add(centerMesh);
+  group.userData.centroid = centerMesh;
+
+  scene.add(group);
+  structGroups[s.id] = group;
+}
+
+structures.forEach(buildOne);
+
+// --------------------------------------------------------
+// UI · structure list
+// --------------------------------------------------------
+const list = document.getElementById('struct-list');
+structures.forEach(s => {
+  const hex = s.color.toString(16).padStart(6, '0');
+  const label = document.createElement('label');
+  label.dataset.category = s.category;
+  label.innerHTML = `
+    <input type="checkbox" checked data-id="${s.id}">
+    <span class="swatch" style="background:#${hex}; color:#${hex};"></span>
+    <span class="name">${s.name}</span>
+  `;
+  list.appendChild(label);
+  label.querySelector('input').addEventListener('change', e => {
+    structGroups[s.id].visible = e.target.checked;
+  });
+});
+
+function setAll(cat, state) {
+  document.querySelectorAll('#struct-list input').forEach(cb => {
+    const s = structures.find(x => x.id === cb.dataset.id);
+    if (!cat || s.category === cat) {
+      cb.checked = state;
+      structGroups[s.id].visible = state;
+    }
+  });
+}
+document.getElementById('all-on').onclick  = () => setAll(null, true);
+document.getElementById('all-off').onclick = () => setAll(null, false);
+document.getElementById('limbic').onclick  = () => {
+  setAll(null, false);
+  ['limbic','thal','wm','vent'].forEach(c => setAll(c, true));
+  // also keep cortex envelope on at low alpha for context
+  document.querySelector('input[data-id="cortex"]').checked = true;
+  structGroups['cortex'].visible = true;
+};
+document.getElementById('bg').onclick = () => {
+  setAll(null, false);
+  setAll('bg', true); setAll('thal', true);
+  document.querySelector('input[data-id="cortex"]').checked = true;
+  structGroups['cortex'].visible = true;
+};
+
+// --------------------------------------------------------
+// UI · display mode
+// --------------------------------------------------------
+let mode = 'hull';
+function applyMode() {
+  const showHull = mode === 'hull' || mode === 'both';
+  const showPts  = mode === 'dots' || mode === 'both';
+  Object.values(structGroups).forEach(g => {
+    g.userData.hulls.forEach(h => h.visible = showHull);
+    g.userData.pointsObjs.forEach(p => p.visible = showPts);
+  });
+}
+document.querySelectorAll('[data-mode]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('[data-mode]').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    mode = btn.dataset.mode;
+    applyMode();
+  });
+});
+
+// --------------------------------------------------------
+// UI · slicing
+// --------------------------------------------------------
+const sliceX = document.getElementById('slice-x');
+const sliceY = document.getElementById('slice-y');
+const sliceZ = document.getElementById('slice-z');
+function updateSlices() {
+  planeX.constant = parseFloat(sliceX.value);
+  planeY.constant = parseFloat(sliceY.value);
+  planeZ.constant = parseFloat(sliceZ.value);
+  document.getElementById('slice-x-val').textContent = sliceX.value;
+  document.getElementById('slice-y-val').textContent = sliceY.value;
+  document.getElementById('slice-z-val').textContent = sliceZ.value;
+}
+[sliceX, sliceY, sliceZ].forEach(s => s.addEventListener('input', updateSlices));
+document.getElementById('reset-slice').onclick = () => {
+  sliceX.value = 80; sliceY.value = 80; sliceZ.value = 100; updateSlices();
+};
+document.getElementById('preset-sag').onclick = () => {
+  sliceX.value = 0; sliceY.value = 80; sliceZ.value = 100; updateSlices();
+};
+document.getElementById('preset-cor').onclick = () => {
+  sliceX.value = 80; sliceY.value = 80; sliceZ.value = 0; updateSlices();
+};
+
+// --------------------------------------------------------
+// UI · opacity
+// --------------------------------------------------------
+const opacity = document.getElementById('opacity');
+opacity.addEventListener('input', () => {
+  document.getElementById('opacity-val').textContent = opacity.value;
+  const factor = parseFloat(opacity.value) / 42; // 42 = baseline (default slider)
+  Object.values(structGroups).forEach(g => {
+    g.userData.hulls.forEach(h => {
+      if (h.material && h.material.transparent) {
+        const base = (h.material.type === 'LineBasicMaterial') ? 0.35 : (g.userData.struct.baseOpacity ?? 0.42);
+        h.material.opacity = Math.min(1, base * factor);
+      }
+    });
+  });
+});
+
+// --------------------------------------------------------
+// HOVER · raycasting
+// --------------------------------------------------------
+const raycaster = new THREE.Raycaster();
+const pointer = new THREE.Vector2();
+const info = document.getElementById('info');
+let hoveredId = null;
+
+function onPointerMove(e) {
+  pointer.x = (e.clientX / innerWidth) * 2 - 1;
+  pointer.y = -(e.clientY / innerHeight) * 2 + 1;
+}
+window.addEventListener('pointermove', onPointerMove);
+
+function setHover(id) {
+  if (id === hoveredId) return;
+  // unhighlight prev
+  if (hoveredId && structGroups[hoveredId]) {
+    structGroups[hoveredId].userData.hulls.forEach(h => {
+      if (h.material && h.material.emissive) h.material.emissive.setHex(0x000000);
+    });
+  }
+  hoveredId = id;
+  if (id && structGroups[id]) {
+    const g = structGroups[id];
+    g.userData.hulls.forEach(h => {
+      if (h.material && h.material.emissive) h.material.emissive.setHex(0x444444);
+    });
+    const s = g.userData.struct;
+    info.querySelector('.name').textContent = s.name;
+    info.querySelector('.desc').textContent = s.desc;
+    const c = g.userData.struct.centroid;
+    info.querySelector('.coord').textContent =
+      `centroid · x ${c.x.toFixed(0)} · y ${c.y.toFixed(0)} · z ${c.z.toFixed(0)}`;
+  } else {
+    info.querySelector('.name').textContent = 'Hover a structure';
+    info.querySelector('.desc').textContent = 'Dots outline each region; hulls connect them into sliceable meshes. Bring the slice sliders inward to cut the brain open.';
+    info.querySelector('.coord').textContent = '';
+  }
+}
+
+function checkHover() {
+  raycaster.setFromCamera(pointer, camera);
+  const visiblePickables = pickables.filter(p => p.visible && p.parent && p.parent.visible);
+  const hits = raycaster.intersectObjects(visiblePickables, false);
+  setHover(hits.length ? hits[0].object.userData.structId : null);
+}
+
+// --------------------------------------------------------
+// Animate
+// --------------------------------------------------------
+function animate() {
+  requestAnimationFrame(animate);
+  controls.update();
+  checkHover();
+  renderer.render(scene, camera);
+}
+
+// Small delay to ensure convex scripts attached
+requestAnimationFrame(() => {
+  document.getElementById('loading').classList.add('hidden');
+  animate();
+});
+
+// Resize
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+</script>
+</body>
+</html>
